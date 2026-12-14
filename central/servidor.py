@@ -1,10 +1,13 @@
 
 import argparse
 import json
+import os
+import random
 import socket
 import threading
 import time
-import random
+
+import psycopg
 
 from comun.protocolo import enviar_tcp, recibir_tcp, enviar_udp
 
@@ -14,69 +17,110 @@ capacidad = {"A": 10, "B": 20, "C": 10}
 
 bloqueadas = set()
 vehiculos = {}
-historial = []
-
 clientes_panel = set()
 garitas = {}
 
 secuencia = 0
 lock = threading.Lock()
-
 udp_servidor = None
 PERDIDA = 0.0
 INTERVALO_INACTIVIDAD = 6
+
+
+def conectar_db():
+    return psycopg.connect(
+        host=os.getenv("DB_HOST", "db"),
+        port=int(os.getenv("DB_PORT", "5432")),
+        dbname=os.getenv("DB_NAME", "parkups"),
+        user=os.getenv("DB_USER", "parkups"),
+        password=os.getenv("DB_PASSWORD", "parkups123")
+    )
+
+
+def registrar_evento(mensaje, resultado, motivo=None):
+    for intento in range(10):
+        try:
+            with conectar_db() as conexion:
+                with conexion.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        INSERT INTO eventos
+                        (placa, evento, zona, garita, resultado, motivo)
+                        VALUES (%s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            mensaje.get("placa") or "DESCONOCIDA",
+                            mensaje.get("evento") or "DESCONOCIDO",
+                            mensaje.get("zona") or "DESCONOCIDA",
+                            mensaje.get("garita"),
+                            resultado,
+                            motivo
+                        )
+                    )
+            return
+        except psycopg.Error as error:
+            print("Error guardando evento en PostgreSQL:", error)
+            time.sleep(2)
+
+    print("No se pudo guardar el evento en la base de datos.")
 
 
 def procesar_evento(mensaje):
     placa = mensaje.get("placa")
     tipo = mensaje.get("evento")
     zona = mensaje.get("zona")
-
-    if not placa or zona not in ocupacion:
-        return {"tipo": "NACK", "motivo": "Datos inválidos"}
+    respuesta = None
 
     with lock:
-        if tipo == "ENTRADA":
+        if not placa or zona not in ocupacion:
+            respuesta = {"tipo": "NACK", "motivo": "Datos inválidos"}
 
+        elif tipo == "ENTRADA":
             if zona in bloqueadas:
-                return {"tipo": "NACK", "motivo": "Zona bloqueada"}
+                respuesta = {"tipo": "NACK", "motivo": "Zona bloqueada"}
 
-            if ocupacion[zona] >= capacidad[zona]:
-                return {"tipo": "NACK", "motivo": "Zona llena"}
+            elif ocupacion[zona] >= capacidad[zona]:
+                respuesta = {"tipo": "NACK", "motivo": "Zona llena"}
 
-            if placa in vehiculos:
-                return {"tipo": "NACK", "motivo": "Vehículo ya registrado"}
+            elif placa in vehiculos:
+                respuesta = {"tipo": "NACK", "motivo": "Vehículo ya registrado"}
 
-            vehiculos[placa] = zona
-            ocupacion[zona] += 1
+            else:
+                vehiculos[placa] = zona
+                ocupacion[zona] += 1
+                respuesta = {"tipo": "ACK", "mensaje": "Evento aceptado"}
 
         elif tipo == "SALIDA":
-
             if placa not in vehiculos:
-                return {"tipo": "NACK", "motivo": "No existe entrada previa"}
+                respuesta = {
+                    "tipo": "NACK",
+                    "motivo": "No existe entrada previa"
+                }
 
-            if vehiculos[placa] != zona:
-                return {"tipo": "NACK", "motivo": "Zona incorrecta para la salida"}
+            elif vehiculos[placa] != zona:
+                respuesta = {
+                    "tipo": "NACK",
+                    "motivo": "Zona incorrecta para la salida"
+                }
 
-            ocupacion[zona] -= 1
-            del vehiculos[placa]
+            else:
+                ocupacion[zona] -= 1
+                del vehiculos[placa]
+                respuesta = {"tipo": "ACK", "mensaje": "Evento aceptado"}
 
         else:
-            return {"tipo": "ERROR", "motivo": "Evento desconocido"}
+            respuesta = {
+                "tipo": "NACK",
+                "motivo": "Evento desconocido"
+            }
 
-        historial.append({
-            "placa": placa,
-            "tipo": tipo,
-            "zona": zona,
-            "fecha": time.strftime("%Y-%m-%d %H:%M:%S")
-        })
+    resultado = "ACEPTADO" if respuesta["tipo"] == "ACK" else "RECHAZADO"
+    registrar_evento(mensaje, resultado, respuesta.get("motivo"))
 
-    publicar_estado()
+    if respuesta["tipo"] == "ACK":
+        publicar_estado()
 
-    return {
-        "tipo": "ACK",
-        "mensaje": "Evento aceptado"
-    }
+    return respuesta
 
 
 def obtener_estado():
@@ -113,8 +157,110 @@ def publicar_estado():
                 pass
 
 
-def atender_cliente(conn, direccion):
-    print("Cliente TCP conectado:", direccion)
+def procesar_administracion(mensaje):
+    tipo = mensaje.get("tipo")
+
+    if tipo == "CONSULTAR":
+        estado = obtener_estado()
+        zona = mensaje.get("zona")
+
+        if zona:
+            if zona not in ocupacion:
+                return {"tipo": "ERROR", "motivo": "Zona inválida"}
+
+            return {
+                "tipo": "ESTADO",
+                "zona": zona,
+                "ocupacion": estado["ocupacion"][zona],
+                "capacidad": estado["capacidad"][zona]
+            }
+
+        return estado
+
+    elif tipo == "CAPACIDAD":
+        zona = mensaje.get("zona")
+        nueva = mensaje.get("capacidad")
+
+        with lock:
+            if (
+                zona not in capacidad
+                or not isinstance(nueva, int)
+                or isinstance(nueva, bool)
+                or nueva < ocupacion.get(zona, 0)
+            ):
+                return {"tipo": "ERROR", "motivo": "Capacidad inválida"}
+
+            capacidad[zona] = nueva
+
+        publicar_estado()
+        return {"tipo": "ACK", "mensaje": "Capacidad actualizada"}
+
+    elif tipo in ("BLOQUEAR", "DESBLOQUEAR"):
+        zona = mensaje.get("zona")
+
+        with lock:
+            if zona not in ocupacion:
+                return {"tipo": "ERROR", "motivo": "Zona inválida"}
+
+            if tipo == "BLOQUEAR":
+                bloqueadas.add(zona)
+            else:
+                bloqueadas.discard(zona)
+
+        publicar_estado()
+        return {"tipo": "ACK", "mensaje": "Operación realizada"}
+
+    elif tipo == "HISTORIAL":
+        cantidad = mensaje.get("cantidad", 10)
+
+        if (
+            not isinstance(cantidad, int)
+            or isinstance(cantidad, bool)
+            or cantidad < 0
+        ):
+            return {"tipo": "ERROR", "motivo": "Cantidad inválida"}
+
+        try:
+            with conectar_db() as conexion:
+                with conexion.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT placa, evento, zona, garita,
+                               resultado, motivo, fecha
+                        FROM eventos
+                        ORDER BY id DESC
+                        LIMIT %s
+                        """,
+                        (cantidad,)
+                    )
+
+                    registros = cursor.fetchall()
+
+            return {
+                "tipo": "HISTORIAL",
+                "registros": [
+                    {
+                        "placa": fila[0],
+                        "tipo": fila[1],
+                        "zona": fila[2],
+                        "garita": fila[3],
+                        "resultado": fila[4],
+                        "motivo": fila[5],
+                        "fecha": fila[6].isoformat()
+                    }
+                    for fila in registros
+                ]
+            }
+
+        except psycopg.Error as error:
+            print("Error consultando historial:", error)
+            return {"tipo": "ERROR", "motivo": "Error de base de datos"}
+
+    return {"tipo": "ERROR", "motivo": "Comando desconocido"}
+
+
+def atender_cliente(conn, direccion, servicio):
+    print("Cliente conectado:", direccion, servicio)
 
     try:
         while True:
@@ -123,99 +269,16 @@ def atender_cliente(conn, direccion):
             if mensaje is None:
                 break
 
-            tipo = mensaje.get("tipo")
-
-            if tipo == "EVENTO":
-                respuesta = procesar_evento(mensaje)
-
-            elif tipo == "CONSULTAR":
-                estado = obtener_estado()
-                zona = mensaje.get("zona")
-
-                if zona:
-                    if zona not in ocupacion:
-                        respuesta = {
-                            "tipo": "ERROR",
-                            "motivo": "Zona inválida"
-                        }
-                    else:
-                        respuesta = {
-                            "tipo": "ESTADO",
-                            "zona": zona,
-                            "ocupacion": estado["ocupacion"][zona],
-                            "capacidad": estado["capacidad"][zona]
-                        }
+            if servicio == "EVENTOS":
+                if mensaje.get("tipo") == "EVENTO":
+                    respuesta = procesar_evento(mensaje)
                 else:
-                    respuesta = estado
-
-            elif tipo == "CAPACIDAD":
-                zona = mensaje.get("zona")
-                nueva = mensaje.get("capacidad")
-
-                with lock:
-                    if (
-                        zona not in capacidad
-                        or not isinstance(nueva, int)
-                        or isinstance(nueva, bool)
-                        or nueva < ocupacion.get(zona, 0)
-                    ):
-                        respuesta = {
-                            "tipo": "ERROR",
-                            "motivo": "Capacidad inválida"
-                        }
-                    else:
-                        capacidad[zona] = nueva
-                        respuesta = {
-                            "tipo": "ACK",
-                            "mensaje": "Capacidad actualizada"
-                        }
-
-                if respuesta["tipo"] == "ACK":
-                    publicar_estado()
-
-            elif tipo in ("BLOQUEAR", "DESBLOQUEAR"):
-                zona = mensaje.get("zona")
-
-                with lock:
-                    if zona not in ocupacion:
-                        respuesta = {
-                            "tipo": "ERROR",
-                            "motivo": "Zona inválida"
-                        }
-                    else:
-                        if tipo == "BLOQUEAR":
-                            bloqueadas.add(zona)
-                        else:
-                            bloqueadas.discard(zona)
-
-                        respuesta = {
-                            "tipo": "ACK",
-                            "mensaje": "Operación realizada"
-                        }
-
-                if respuesta["tipo"] == "ACK":
-                    publicar_estado()
-
-            elif tipo == "HISTORIAL":
-                cantidad = mensaje.get("cantidad", 10)
-
-                if not isinstance(cantidad, int) or isinstance(cantidad, bool) or cantidad < 0:
                     respuesta = {
                         "tipo": "ERROR",
-                        "motivo": "Cantidad inválida"
+                        "motivo": "Solo se permiten eventos en este puerto"
                     }
-                else:
-                    with lock:
-                        respuesta = {
-                            "tipo": "HISTORIAL",
-                            "registros": historial[-cantidad:] if cantidad else []
-                        }
-
             else:
-                respuesta = {
-                    "tipo": "ERROR",
-                    "motivo": "Comando desconocido"
-                }
+                respuesta = procesar_administracion(mensaje)
 
             enviar_tcp(conn, respuesta)
 
@@ -225,6 +288,24 @@ def atender_cliente(conn, direccion):
     finally:
         conn.close()
         print("Cliente desconectado:", direccion)
+
+
+def iniciar_tcp(host, puerto, servicio):
+    servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    servidor.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    servidor.bind((host, puerto))
+    servidor.listen()
+
+    print("TCP", servicio, "escuchando en", puerto)
+
+    while True:
+        conn, direccion = servidor.accept()
+
+        threading.Thread(
+            target=atender_cliente,
+            args=(conn, direccion, servicio),
+            daemon=True
+        ).start()
 
 
 def atender_udp():
@@ -247,8 +328,7 @@ def atender_udp():
                 with lock:
                     clientes_panel.add(direccion)
 
-                estado = obtener_estado()
-                enviar_udp(udp_servidor, estado, direccion)
+                enviar_udp(udp_servidor, obtener_estado(), direccion)
 
         except (OSError, ValueError, json.JSONDecodeError):
             continue
@@ -271,7 +351,7 @@ def verificar_garitas():
             publicar_estado()
 
 
-def iniciar_servidor(host, port_tcp, port_udp, perdida):
+def iniciar_servidor(host, port_eventos, port_admin, port_udp, perdida):
     global udp_servidor, PERDIDA
 
     if not 0 <= perdida <= 1:
@@ -279,58 +359,60 @@ def iniciar_servidor(host, port_tcp, port_udp, perdida):
 
     PERDIDA = perdida
 
-    servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    servidor.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    servidor.bind((host, port_tcp))
-    servidor.listen()
-
     udp_servidor = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp_servidor.bind((host, port_udp))
 
     print("================================")
     print("     SERVIDOR CENTRAL PARKUPS")
     print("================================")
-    print("TCP:", host, port_tcp)
-    print("UDP:", host, port_udp)
+    print("TCP eventos:", port_eventos)
+    print("TCP administración:", port_admin)
+    print("UDP:", port_udp)
     print("Pérdida UDP:", PERDIDA)
 
     threading.Thread(target=atender_udp, daemon=True).start()
     threading.Thread(target=verificar_garitas, daemon=True).start()
 
-    try:
-        while True:
-            conn, direccion = servidor.accept()
+    threading.Thread(
+        target=iniciar_tcp,
+        args=(host, port_eventos, "EVENTOS"),
+        daemon=True
+    ).start()
 
-            hilo = threading.Thread(
-                target=atender_cliente,
-                args=(conn, direccion),
-                daemon=True
-            )
-            hilo.start()
-
-    except KeyboardInterrupt:
-        print("\nServidor detenido.")
-
-    finally:
-        servidor.close()
-        udp_servidor.close()
+    iniciar_tcp(host, port_admin, "ADMIN")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Servidor central ParkUPS"
-    )
+    parser = argparse.ArgumentParser(description="Servidor central ParkUPS")
 
-    parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port-tcp", type=int, default=5005)
-    parser.add_argument("--port-udp", type=int, default=5006)
-    parser.add_argument("--perdida", type=float, default=0.0)
+    parser.add_argument("--host", default=os.getenv("CENTRAL_HOST", "0.0.0.0"))
+    parser.add_argument(
+        "--port-eventos",
+        type=int,
+        default=int(os.getenv("CENTRAL_PORT_EVENTOS", "5000"))
+    )
+    parser.add_argument(
+        "--port-admin",
+        type=int,
+        default=int(os.getenv("CENTRAL_PORT_ADMIN", "5001"))
+    )
+    parser.add_argument(
+        "--port-udp",
+        type=int,
+        default=int(os.getenv("CENTRAL_PORT_UDP", "6000"))
+    )
+    parser.add_argument(
+        "--perdida",
+        type=float,
+        default=float(os.getenv("PERDIDA", "0.0"))
+    )
 
     args = parser.parse_args()
 
     iniciar_servidor(
         args.host,
-        args.port_tcp,
+        args.port_eventos,
+        args.port_admin,
         args.port_udp,
         args.perdida
     )
