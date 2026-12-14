@@ -1,9 +1,7 @@
 
 import argparse
 import json
-import os
 import socket
-import time
 
 from comun.protocolo import enviar_udp
 
@@ -13,23 +11,15 @@ def ejecutar(host, puerto):
     sock.bind(("", 0))
     sock.settimeout(5)
 
+    enviar_udp(sock, {"tipo": "SUSCRIBIR"}, (host, puerto))
+
     print("PANEL DE OCUPACION PARKUPS")
     print("Esperando actualizaciones UDP...")
 
     ultima_secuencia = 0
-    ultima_suscripcion = 0
 
     while True:
         try:
-            if time.time() - ultima_suscripcion >= 3:
-                enviar_udp(
-                    sock,
-                    {"tipo": "SUSCRIBIR"},
-                    (host, puerto)
-                )
-                ultima_suscripcion = time.time()
-                print("Suscripción UDP enviada.")
-
             datos, direccion = sock.recvfrom(65535)
             estado = json.loads(datos.decode("utf-8"))
 
@@ -66,16 +56,8 @@ def ejecutar(host, puerto):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-
-    parser.add_argument(
-        "--host",
-        default=os.getenv("CENTRAL_HOST", "central")
-    )
-    parser.add_argument(
-        "--port-udp",
-        type=int,
-        default=int(os.getenv("CENTRAL_PORT_UDP", "6000"))
-    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port-udp", type=int, default=5006)
 
     args = parser.parse_args()
     ejecutar(args.host, args.port_udp)

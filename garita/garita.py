@@ -1,6 +1,5 @@
 
 import argparse
-import os
 import random
 import socket
 import threading
@@ -83,6 +82,7 @@ def ejecutar(args):
 
     try:
         while True:
+
             if not vehiculos or random.random() < 0.65:
                 evento = "ENTRADA"
                 placa = generar_placa()
@@ -134,34 +134,17 @@ if __name__ == "__main__":
         description="Simulador de garita ParkUPS"
     )
 
-    parser.add_argument(
-        "--host",
-        default=os.getenv("CENTRAL_HOST", "central")
-    )
-    parser.add_argument(
-        "--port-tcp",
-        type=int,
-        default=int(os.getenv("CENTRAL_PORT_EVENTOS", "5000"))
-    )
-    parser.add_argument(
-        "--port-udp",
-        type=int,
-        default=int(os.getenv("CENTRAL_PORT_UDP", "6000"))
-    )
-    parser.add_argument(
-        "--garita",
-        default=os.getenv("GARITA_ID", socket.gethostname())
-    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port-tcp", type=int, default=5005)
+    parser.add_argument("--port-udp", type=int, default=5006)
+    parser.add_argument("--garita", default="G1")
     parser.add_argument(
         "--zona",
         choices=["A", "B", "C"],
-        default=os.getenv("GARITA_ZONA", "A")
+        default="A"
     )
-    parser.add_argument(
-        "--tasa",
-        type=float,
-        default=float(os.getenv("GARITA_TASA", "5"))
-    )
+    parser.add_argument("--tasa", type=float, default=5)
 
     args = parser.parse_args()
+
     ejecutar(args)
