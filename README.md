@@ -1,189 +1,229 @@
-# PARKUPS – Entregable 2
-## Comunicación entre procesos mediante sockets TCP y UDP
+# PARKUPS – ENTREGABLE 3
+## Servicios distribuidos con Docker y PostgreSQL
 
 **Universidad Politécnica Salesiana**  
 **Carrera:** Computación  
 **Asignatura:** Sistemas Distribuidos  
-**Estudiante:** Darío Xavier Espín Coque  
-**Periodo:** 2026–2027  
-
----
+**Periodo:** 2026–2027
 
 ## 1. Descripción del proyecto
 
-ParkUPS es un sistema de gestión de estacionamientos que permite registrar entradas y salidas de vehículos, controlar la ocupación de diferentes zonas y administrar el funcionamiento de las garitas.
-
-El sistema utiliza sockets TCP y UDP para establecer la comunicación entre sus componentes.
+ParkUPS es un sistema distribuido para gestionar un estacionamiento mediante servicios independientes que se comunican utilizando sockets TCP y UDP. En este entregable se incorporan contenedores Docker, orquestación con Docker Compose y persistencia de información mediante PostgreSQL.
 
 ## 2. Tecnologías utilizadas
 
-- Python 3.10 o superior.
+- Python 3.12.
+- Docker y Docker Compose.
+- PostgreSQL 16.
 - Sockets TCP y UDP.
-- Biblioteca estándar de Python.
-- JSON para el intercambio de mensajes.
-- Threading para atender conexiones concurrentes.
-- Wireshark para analizar el tráfico de red.
-- Git y GitHub para el control de versiones.
+- JSON para intercambio de mensajes.
+- Red interna de Docker.
+- Git y GitHub.
 
-## 3. Estructura del proyecto
+## 3. Arquitectura del sistema
+
+El proyecto está compuesto por los siguientes servicios:
+
+- **Central:** recibe eventos de las garitas, atiende solicitudes administrativas y distribuye actualizaciones UDP.
+- **Garitas:** registran eventos del estacionamiento y envían información al servidor central.
+- **Panel:** recibe actualizaciones UDP y muestra la ocupación de las zonas.
+- **Admin:** permite consultar ocupación, modificar capacidades, bloquear zonas y consultar el historial.
+- **Base de datos:** PostgreSQL almacena los registros históricos.
+- **Módulo común:** contiene las funciones de comunicación compartidas.
+
+## 4. Estructura del proyecto
 
 ```text
-ParkUPS_E2/
-│
-├── central/
-│   └── servidor.py
-│
-├── garita/
-│   └── garita.py
-│
-├── panel/
-│   └── panel.py
-│
+ParkUPS_E3/
 ├── admin/
+│   ├── Dockerfile
 │   └── admin.py
-│
+├── central/
+│   ├── Dockerfile
+│   └── servidor.py
 ├── comun/
 │   └── protocolo.py
-│
+├── db/
+│   └── init.sql
+├── garita/
+│   ├── Dockerfile
+│   └── garita.py
+├── panel/
+│   ├── Dockerfile
+│   └── panel.py
+├── .dockerignore
+├── .env.example
+├── .gitignore
+├── compose.yaml
+├── Dockerfile.grande
+├── requirements.txt
 └── README.md
 ```
 
-## 4. Protocolos de comunicación
+## 5. Comunicación y puertos
 
-El sistema utiliza los siguientes protocolos:
+| Servicio | Protocolo | Puerto |
+|---|---|---:|
+| Garitas – Central | TCP interno | 5000 |
+| Admin – Central | TCP | 5001 |
+| Panel – Central | UDP | 6000 |
+| Garitas – Central (latidos) | UDP interno | 6000 |
 
-| Comunicación | Protocolo | Puerto predeterminado |
-|---|---|---|
-| Garita → Servidor central | TCP | 5005 |
-| Administrador → Servidor central | TCP | 5005 |
-| Garita → Servidor central (latidos) | UDP | 5006 |
-| Servidor central → Panel | UDP | 5006 |
+Solo se publican al equipo anfitrión los puertos 5001/TCP y 6000/UDP. Los demás servicios se comunican mediante la red interna de Docker.
 
-Los mensajes se intercambian utilizando el formato JSON.
+## 6. Requisitos
 
-Para TCP se utiliza una cabecera de cuatro bytes que indica la longitud del mensaje. Para UDP se envían datagramas directamente.
+- Docker Desktop instalado y en ejecución.
+- Git instalado.
+- Python 3.12 para ejecutar clientes externos.
+- Puerto 5001/TCP y puerto 6000/UDP disponibles.
 
-## 5. Componentes del sistema
+## 7. Configuración inicial
 
-- **Servidor central:** recibe eventos, valida las entradas y salidas, controla la ocupación y atiende las solicitudes administrativas.
-- **Garitas:** simulan el registro de vehículos y envían mensajes de latido mediante UDP.
-- **Panel de ocupación:** recibe actualizaciones de las zonas y muestra el estado de las garitas.
-- **Cliente administrativo:** permite consultar ocupación, modificar capacidades, bloquear zonas y consultar el historial.
-- **Módulo común:** contiene las funciones para enviar y recibir mensajes TCP y UDP.
-
-## 6. Requisitos de ejecución
-
-- Tener Python 3.10 o superior instalado.
-- Tener Git instalado.
-- Ejecutar los comandos desde la carpeta principal del proyecto.
-
-No se requieren bibliotecas externas de Python.
-
-## 7. Instrucciones de ejecución
-
-Abrir una terminal en la carpeta principal `ParkUPS_E2`.
-
-### 7.1. Iniciar el servidor central
+Clonar el repositorio:
 
 ```bash
-python -m central.servidor
+git clone https://github.com/Mitskicola/ParkUPS-Entregable-2.git
+cd ParkUPS-Entregable-2
 ```
 
-El servidor escucha por defecto en los puertos TCP 5005 y UDP 5006.
+Crear el archivo de configuración:
 
-Para simular pérdida de paquetes UDP:
+```powershell
+Copy-Item .env.example .env
+```
+
+Editar `.env` y establecer una contraseña propia para `DB_PASSWORD`.
+
+## 8. Despliegue con Docker Compose
+
+Construir las imágenes e iniciar los servicios con tres garitas:
 
 ```bash
-python -m central.servidor --perdida 0.1
+docker compose up -d --build --scale garita=3
 ```
 
-### 7.2. Iniciar las garitas
-
-Abrir una terminal independiente para cada garita.
-
-Garita G1:
+Consultar el estado:
 
 ```bash
-python -m garita.garita --garita G1 --zona A --tasa 5
+docker compose ps
 ```
 
-Garita G2:
+Consultar los registros:
 
 ```bash
-python -m garita.garita --garita G2 --zona B --tasa 5
+docker compose logs -f panel
 ```
 
-Garita G3:
+Consultar el consumo de recursos:
 
 ```bash
-python -m garita.garita --garita G3 --zona C --tasa 5
+docker stats --no-stream
 ```
 
-### 7.3. Iniciar el panel de ocupación
+## 9. Escalabilidad de las garitas
 
-En otra terminal ejecutar:
+Para iniciar tres instancias:
 
 ```bash
-python -m panel.panel
+docker compose up -d --scale garita=3
 ```
 
-Se pueden ejecutar varios paneles simultáneamente.
-
-### 7.4. Iniciar el cliente administrativo
-
-En otra terminal ejecutar:
+Para reducir a dos instancias:
 
 ```bash
-python -m admin.admin
+docker compose up -d --scale garita=2
 ```
 
-El cliente permite realizar las siguientes operaciones:
+Las instancias se comunican con el servidor central mediante el nombre del servicio `central` dentro de la red Docker.
 
-1. Consultar ocupación.
-2. Cambiar capacidad de una zona.
-3. Bloquear una zona.
-4. Desbloquear una zona.
-5. Consultar el historial de eventos.
-0. Salir.
+## 10. Cliente administrativo
 
-## 8. Configuración de red
-
-Los programas permiten configurar las direcciones IP y los puertos mediante argumentos de línea de comandos.
-
-Por ejemplo, para ejecutar una garita indicando la dirección del servidor:
+Ejecutar el administrador bajo demanda dentro de Docker:
 
 ```bash
-python -m garita.garita --host 192.168.1.100 --garita G1 --zona A
+docker compose --profile herramientas run --rm admin
 ```
 
-El servidor utiliza `0.0.0.0` como dirección de escucha predeterminada.
-
-Para utilizar el sistema en diferentes equipos, los clientes deben indicar la dirección IP del equipo donde se ejecuta el servidor central y permitir la comunicación por los puertos correspondientes.
-
-## 9. Pruebas realizadas
-
-Durante las pruebas del sistema se verificaron las siguientes funcionalidades:
-
-- Comunicación entre garitas y servidor central mediante TCP.
-- Comunicación administrativa mediante TCP.
-- Actualización de ocupación mediante UDP.
-- Funcionamiento simultáneo de tres garitas.
-- Conexión simultánea de dos paneles.
-- Rechazo de entradas cuando una zona alcanza su capacidad máxima.
-- Detección de garitas inactivas mediante mensajes de latido.
-- Comportamiento de las garitas ante la caída del servidor central.
-- Simulación de pérdida de paquetes UDP del 10 % y 30 %.
-- Análisis de paquetes TCP y UDP mediante Wireshark.
-
-## 10. Ejecución de pruebas de sintaxis
-
-Para comprobar que los módulos no contienen errores de sintaxis, ejecutar:
+También es posible ejecutar el administrador desde el equipo anfitrión, fuera de Docker:
 
 ```bash
-python -m compileall central garita panel admin comun
+python -m admin.admin --host localhost --port 5001
 ```
 
-## 11. Autor
+El administrador permite consultar la ocupación, modificar capacidades, bloquear y desbloquear zonas y consultar el historial.
+
+## 11. Panel de ocupación
+
+Ejecutar el panel dentro de Docker:
+
+```bash
+docker compose logs -f panel
+```
+
+Para ejecutar un panel externo desde el equipo anfitrión:
+
+```bash
+python -m panel.panel --host localhost --port-udp 6000
+```
+
+El panel recibe actualizaciones UDP y permite observar la ocupación y el estado de las garitas.
+
+## 12. Pruebas y mantenimiento
+
+Reiniciar el servidor central:
+
+```bash
+docker compose restart central
+```
+
+Consultar registros de los servicios:
+
+```bash
+docker compose logs --since 2m central garita panel
+```
+
+Configurar pérdida de paquetes UDP mediante la variable `PERDIDA` del archivo `.env`. Para simular una pérdida del 20 %:
+
+```text
+PERDIDA=0.2
+```
+
+Aplicar el cambio recreando el servicio:
+
+```bash
+docker compose up -d --force-recreate central
+```
+
+Para restaurar el funcionamiento normal, establecer `PERDIDA=0.0` y recrear el servicio nuevamente.
+
+## 13. Persistencia de datos
+
+Los registros históricos se almacenan en PostgreSQL mediante un volumen nombrado `datos_parkups`.
+
+Para detener los servicios sin eliminar los datos:
+
+```bash
+docker compose down
+```
+
+Para iniciar nuevamente:
+
+```bash
+docker compose up -d --scale garita=3
+```
+
+El historial se conserva mientras no se elimine el volumen.
+
+## 14. Detener el sistema
+
+```bash
+docker compose down
+```
+
+**Importante:** no utilizar `docker compose down -v` si se desea conservar el historial almacenado.
+
+## 15. Autor
 
 **Darío Xavier Espín Coque**  
 Universidad Politécnica Salesiana  
